@@ -45,7 +45,9 @@ The essentials of the contract:
   `REDIS_URL` / `KAFKA_BROKERS` / `QDRANT_URL` / `OBJECT_STORAGE_BUCKET` only for what's
   declared. The three pod services are ephemeral unless `persistent: true`;
   `object-storage` is a private file bucket per app PER ENVIRONMENT — durable, no options,
-  no credential to configure, and removing the declaration never deletes the files. Read
+  no credential to configure, and removing the declaration never deletes the files. Reach it
+  only through `backend/storage.py` (it works on Google Cloud and Azure; not every
+  installation offers files). Read
   `OBJECT_STORAGE_BUCKET` rather than hard-coding a name; a new environment's bucket
   starts empty.
 - Custom env vars/secrets: declare in `backend/.env.example` (`NAME=value`, trailing

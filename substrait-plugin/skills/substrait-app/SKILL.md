@@ -1,6 +1,6 @@
 ---
 name: substrait-app
-version: 2026.12.14.112052
+version: 2026.12.28.080433
 description: Build apps that deploy on the Substrait platform via upload mode (GitHub-connected apps deploy from their pushed branch with the same commands — no zip). Use whenever the user asks to build, scaffold, or package an app "for Substrait", "to upload to Substrait", or for the Substrait upload/deploy contract. The zip contains app code plus its Dockerfile(s): a backend that serves GET /health on port 8000 with its API under /api (any language or framework — the scaffold uses FastAPI) and a cicd/Dockerfile.backend, plus Flyway migrations, and an optional frontend served on port 80 (any framework — the scaffold uses React + Vite + Tailwind) with a cicd/Dockerfile.frontend. The platform generates only the Kubernetes manifests, so you never write k8s or deal with the app slug.
 ---
 
@@ -184,8 +184,9 @@ services:
 - **`object-storage` is durable, and removing it deletes nothing** — see *Object storage
   (files)* below for its lifecycle.
 - **`relay:`** (optional, top level — not under `services:`) declares the message types the
-  app can send to people. It is checked at every deploy, and a mistake in it fails the run
-  with the fix in the message. See *Send a message to people* below.
+  app can send to people, and — under `receives` — the messages of other apps it takes.
+  It is checked at every deploy, and a mistake in it fails the run with the fix in the
+  message. See *Send a message to people* below.
 - kafka favours a small footprint over strict durability (relaxed fsync) — fine for
   events/jobs; don't treat it as a system of record.
 - The pod services are reachable **only from inside the app's own namespace** at
@@ -257,11 +258,15 @@ storage.delete(key)                  # a no-op if it's already gone
 link = storage.download_url(key)     # time-limited URL — let the browser fetch it directly
 ```
 
-- **Nothing to configure.** The pod authenticates to the bucket itself; there is no key, no
-  secret and no credential to put in `.env.example`. Read `OBJECT_STORAGE_BUCKET` and go.
-- **Any language works.** The scaffold's `backend/storage.py` wraps Google's
-  `google-cloud-storage` SDK, but the bucket is plain GCS — use whichever GCS client your
-  stack has, and let it pick up Application Default Credentials.
+- **Nothing to configure.** The platform gives the app its access; there is no key, no
+  secret and no credential to put in `.env.example`.
+- **The installation runs on Google Cloud or on Azure, and `backend/storage.py` works on both.**
+  Reach files only through it, copied unchanged, and uncomment **both** storage libraries in
+  `requirements.txt`. Code that imports a cloud's own library works on that cloud only. An app
+  with an older `storage.py` (no `_azure()` in it) needs the current file before it deploys on
+  Azure. Other languages: `reference/object-storage.md`.
+- **Not every installation offers it.** A deploy that declares it there is refused, and the
+  message says so: remove the declaration and deploy without files, or ask the operator.
 - **Isolation is enforced by the platform**, not by your code: an app can reach its own
   bucket and no other, and buckets can never be made public (`make_public()` fails by
   design — that failure is the platform working).
@@ -273,7 +278,8 @@ link = storage.download_url(key)     # time-limited URL — let the browser fetc
   bucket is the bytes.
 - **Big files need not pass through your pod.** `download_url()` and `upload_url()` mint
   **time-limited URLs** (15 minutes for downloads, 5 for uploads) that the browser uses
-  directly — signed with the app's own identity, so still no key anywhere. Authorize the
+  directly. For an upload the page sends exactly `upload_headers()`, each upload gets a new
+  key, and the app checks `stat(key)` before it uses the file. Authorize the
   request *before* you mint one and keep the expiry short: a signed URL bypasses your app
   and **cannot be revoked**.
 - **Multi-tenant apps must prefix keys by tenant** and re-validate that prefix on every
@@ -328,8 +334,17 @@ relay.publish("shipment.delayed",
   $SUBSTRAIT_RELAY_TOKEN` and `{"type", "data", "dedupe_key"}` → `202 {"id", "duplicate"}`.
   A refusal is `{"code", "detail", …}`; the helper raises it as `relay.RelayError`.
 - `summary` and `link` may use only declared `internal` fields; every field needs an
-  `example` of its type. Every rule, the eight refusal codes, the limits and what a follower
+  `example` of its type. Every rule, the ten refusal codes, the limits and what a follower
   sees: `reference/relay.md`.
+- **Receiving from another app.** The sending app adds `apps_can_subscribe: true` to a type
+  (with `who_can_follow: org`); the receiving app declares `relay.receives` with a `path` and
+  `subscribes` (the other app's slug, the type, the fields it wants). Relay then sends a signed
+  `POST` to that path, and the handler must check **every** call — the helper's
+  `await relay.receive(request)` does (uncomment the `cryptography` line of
+  `backend/requirements.txt` first) — answer 2xx within 10 seconds, and make a repeat harmless
+  by storing the message `id`. A handler that publishes because of a message passes that
+  message's id as `caused_by` (the helper does it by itself); a chain stops after 3 hops. The
+  data stays in the receiving app. Everything about it: `reference/relay.md`, section 9.
 - Locally, and on an installation that has not turned app messages on, there is no key:
   `relay.publish` logs one line and returns `None`, and the app carries on.
 - Try it on Dev: **Relay › Publishing** previews each type and sends you a test message.
@@ -350,7 +365,7 @@ THIRD_PARTY_API_KEY=     # secret      ← mark a secret with a trailing "# secr
 - Add a trailing `# secret` to store it write-only (masked in the portal).
 - Do **not** list `DATABASE_URL`, `JWT_SECRET`, the backing-service vars
   (`REDIS_URL`, `KAFKA_BROKERS`, `QDRANT_URL`, `OBJECT_STORAGE_BUCKET`) or the Relay vars
-  (`SUBSTRAIT_RELAY_URL`, `SUBSTRAIT_RELAY_TOKEN`) — the platform injects those.
+  (`SUBSTRAIT_RELAY_URL`, `SUBSTRAIT_RELAY_TOKEN`, `SUBSTRAIT_RELAY_RECEIVER`) — the platform injects those.
 - Read them at runtime from the environment; never commit real secret values.
 - Re-uploading only adds new keys — it never overwrites a value the user has set in the portal.
 - Real values are set either on the app's Settings page in the portal or from the linked

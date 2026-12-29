@@ -356,6 +356,10 @@ VITE_SENTRY_DSN=https://abc@o0.ingest.sentry.io/0
     `relay:` block has been deployed to the environment** (and only where the installation
     has turned app messages on): the address of the publish API and the environment's own
     key. Read them at each call; never log the token. See *Messages to people* below.
+  - `SUBSTRAIT_RELAY_RECEIVER` — present **only once a build that declares
+    `relay.receives` has been deployed**: this environment's receiver id. Every call from
+    Relay names it in its signed body; reject a call whose `to` differs. See
+    *Messages to people* below.
 - Declare your app's **own** config (API keys, flags, third-party creds) in
   `backend/.env.example`: one `NAME=value` per line, a trailing `# secret` to mark a
   secret. On upload the platform pre-creates these under the app's Settings (prefilled
@@ -390,7 +394,7 @@ VITE_SENTRY_DSN=https://abc@o0.ingest.sentry.io/0
     kafka:                 # → KAFKA_BROKERS=kafka:9092 (single-node Redpanda, Kafka-compatible)
       persistent: true
     qdrant: {}             # → QDRANT_URL=http://qdrant:6333 (gRPC on qdrant:6334)
-    object-storage: {}     # → OBJECT_STORAGE_BUCKET=<private GCS bucket, one per environment>
+    object-storage: {}     # → OBJECT_STORAGE_BUCKET=<private bucket, one per environment>
   ```
 
   The catalog is exactly those four; `persistent` (default `false`) is the only option and
@@ -406,11 +410,12 @@ VITE_SENTRY_DSN=https://abc@o0.ingest.sentry.io/0
 
   **`object-storage` is not a pod** — it is a private cloud bucket belonging to the app, and
   it behaves differently on every axis above: it takes no options, holds durable data rather
-  than cache, is reached over the network with a GCS client rather than at a namespace
-  hostname, and needs **no credential** — the pod authenticates as itself, so nothing about
-  it belongs in `.env.example`. That same identity lets the app mint **time-limited URLs**
-  for browser-direct download and upload, so large files need not stream through the pod —
-  again with no key or secret involved. Removing the declaration does **not** delete the
+  than cache, is reached over the network through the scaffold's `backend/storage.py` (Google
+  Cloud or Azure, whichever the installation runs on) rather than at a namespace hostname, and
+  needs **no credential of yours**, so nothing about it belongs in `.env.example`. The app can
+  mint **time-limited URLs** for browser-direct download and upload, so large files need not
+  stream through the pod. An installation can be without it: a deploy that declares it there
+  is refused. Removing the declaration does **not** delete the
   bucket or stop `OBJECT_STORAGE_BUCKET` being injected; the deploy just warns. The bucket
   is deleted only after the whole app is deleted, and after a grace period. See
   `reference/object-storage.md`.
@@ -420,8 +425,13 @@ VITE_SENTRY_DSN=https://abc@o0.ingest.sentry.io/0
   VALIDATING with one line per problem — and the build that goes live registers its types
   for that environment and injects `SUBSTRAIT_RELAY_URL` + `SUBSTRAIT_RELAY_TOKEN`. Publish
   with `POST $SUBSTRAIT_RELAY_URL/messages` (bearer: the token), or the scaffold's
-  `backend/relay.py`. An app with no block is not affected. Full rules, the refusal codes and
-  the limits: `reference/relay.md`.
+  `backend/relay.py`. An app with no block is not affected. A type opts in to other apps with
+  `apps_can_subscribe: true` (only with `who_can_follow: org`); an app **receives** with
+  `relay.receives` (`path`, and `subscribes`: the other app's slug, a type and the fields it
+  wants). Relay then calls that path, from inside the cluster, with a signed `POST`; the
+  receiver must check every call (the scaffold's `relay.receive` does, and needs the
+  `cryptography` line of `backend/requirements.txt`) and make a repeat harmless by message id.
+  Full rules, the refusal codes and the limits: `reference/relay.md`.
 - Source only in the zip: exclude `node_modules/`, `.venv/`, `dist/`,
   `__pycache__/`, build output. Max size 16 MB (default).
 - Frontend (optional) is **any framework** that builds to a site served on **port 80** —
@@ -675,5 +685,6 @@ exactly as the FastAPI scaffold does. Everything else in this contract — one i
 - [ ] Migration DDL avoids the OceanBase gotchas (no column + FK in one `ALTER`; no self-referencing FK with `ON DELETE CASCADE`) — see *Migration DDL: OceanBase gotchas*.
 - [ ] Custom env vars/secrets declared in `backend/.env.example` (secrets marked `# secret`); no real secret values committed.
 - [ ] If the app sends messages to people: every type is in the `relay:` block of `substrait.yaml`, its `summary`/`link` use only declared `internal` fields, every field has an `example` of its type, and the backend publishes with `SUBSTRAIT_RELAY_URL` / `SUBSTRAIT_RELAY_TOKEN` (never logging the token) — see `reference/relay.md`.
+- [ ] If the app receives messages from other apps: `relay.receives.path` is a plain path inside the app and each subscription lists the fields it wants; the handler checks every call (`relay.receive(request)` in the scaffold, with the `cryptography` line of `backend/requirements.txt` uncommented; otherwise a signature, timestamp, `to` and `call` check) and stores the message `id` so that a second arrival does nothing — see `reference/relay.md`.
 - [ ] Secrets read from env, none committed.
 - [ ] Zip is source-only and under 16 MB.

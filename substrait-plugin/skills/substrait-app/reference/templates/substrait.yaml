@@ -40,7 +40,7 @@ database: oceanbase
 #   kafka:                 # Kafka-compatible → KAFKA_BROKERS=kafka:9092
 #     persistent: true     #   (single-node Redpanda; 10Gi disk when persistent)
 #   qdrant: {}             # vector database  → QDRANT_URL=http://qdrant:6333
-#   object-storage: {}     # private file bucket → OBJECT_STORAGE_BUCKET (GCS SDK, signed URLs, no keys)
+#   object-storage: {}     # private file bucket → OBJECT_STORAGE_BUCKET (via backend/storage.py; not offered on every installation)
 #
 # object-storage takes no options — `persistent` applies only to the three pod
 # services. Its bucket is durable storage, not a cache: the files stay put across
@@ -51,7 +51,8 @@ database: oceanbase
 # and injects SUBSTRAIT_RELAY_URL + SUBSTRAIT_RELAY_TOKEN; publish with
 # backend/relay.py (`relay.publish("shipment.delayed", {...})`). Leave it
 # commented out if the app sends no messages. Every rule of the block:
-# the skill's reference/relay.md.
+# the skill's reference/relay.md. An app that receives is also given
+# SUBSTRAIT_RELAY_RECEIVER; `relay.receive(request)` checks each call from Relay.
 #
 # relay:
 #   publishes:

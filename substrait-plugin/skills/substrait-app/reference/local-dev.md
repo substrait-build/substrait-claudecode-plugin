@@ -77,7 +77,8 @@ with that `DATABASE_URL`.
 ## Object storage locally (fake-gcs-server)
 
 `object-storage` is the one backing service that is a **cloud bucket**, not a pod — so
-locally you run `fake-gcs-server`, which speaks the real GCS API. The scaffold's
+locally you run `fake-gcs-server`, which speaks the real GCS API, also for an app that is
+deployed on Azure. The scaffold's
 `backend/storage.py` is the only file that knows the difference, and it decides from
 `STORAGE_EMULATOR_HOST`: your app code is identical in both places.
 

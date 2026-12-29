@@ -4,15 +4,49 @@ Databases are the wrong home for bytes. Declare `object-storage` and the app get
 **private bucket of its own** for uploads, generated documents, images and exports — the
 same code locally and deployed, and nothing to configure either way.
 
+## Two clouds, one helper
+
+A Substrait installation runs on **Google Cloud or on Azure**, and files are kept on that cloud.
+The scaffold's `backend/storage.py` works on both and picks by itself. So:
+
+- **Reach files only through `storage.py`**, copied unchanged. An app that imports
+  `google.cloud.storage` or `azure.storage.blob` in its own code works on one cloud only.
+- **Put both libraries in `backend/requirements.txt`** (the scaffold has the two lines, commented
+  out). Only the one that is needed is ever loaded.
+- **An app with an older `storage.py`** (no `_azure()` in it) works on Google only. Replace the file
+  with the current one; the functions it had are unchanged. **Carry over any type you added** to
+  `UPLOAD_CONTENT_TYPES`. If the app uses `upload_url()`, read
+  *Browser-direct uploads* too.
+
+**Not every installation offers files.** Where storage is not set up, a deploy that declares
+`object-storage` is refused with a message that says so. Then take the declaration out and deploy
+the rest without files, and ask the installation's operator for it. Do not work around it: a pod's
+own disk is wiped on every restart, and a database is the wrong home for large files.
+
+What differs on Azure, all of it handled or refused by `storage.py`:
+
+| | Google | Azure |
+|---|---|---|
+| The "bucket" in `OBJECT_STORAGE_BUCKET` | a bucket | a private container |
+| How the app signs in | its pod's identity | a key to that container alone, which the platform injects |
+| Time-limited links | the app signs them | the platform makes them: 10 seconds to 24 hours to download, to 1 hour to upload |
+| How many links | no limit of the platform's | 600 a minute for the app: make a link when someone opens a file, not one for each row of a list |
+| `..` in a key | part of the name | **a step up, into another prefix**: `storage.py` refuses it, your own client must too. It also refuses a key with a leading, trailing or double `/` |
+| Size and type of a browser upload | held by the link | **not held**: check `stat(key)` afterwards |
+| Uploading to a name that exists | replaces the file | refused: use a new name each time |
+
+An app written for the right-hand column works on both.
+
 ## What you get
 
 - **One private bucket per app, per environment**, and one injected environment variable,
   **`OBJECT_STORAGE_BUCKET`**, holding its name. An app with `production` and `staging`
   has two buckets and two identities; each pod can reach only its own environment's,
   so a staging deploy can never read or overwrite production's files.
-- **No credential.** The pod is granted access to its bucket by the platform. There is no
-  key to mount, no secret to rotate and nothing about storage that belongs in
-  `backend/.env.example`.
+- **No credential of yours.** The platform gives the app its access. There is no key to create,
+  no secret to rotate and nothing about storage that belongs in `backend/.env.example`. (On
+  Azure the platform injects `SUBSTRAIT_STORAGE_*` variables for `storage.py`. Never log
+  them, return them or set them yourself.)
 - **Time-limited links.** The app can mint short-lived URLs that let a browser download an
   object, or upload one straight into the bucket, without the bytes passing through your
   pod — and without a credential of yours in the link. See *Time-limited links* below.
@@ -27,8 +61,11 @@ same code locally and deployed, and nothing to configure either way.
   is not. Read `OBJECT_STORAGE_BUCKET`; never hard-code a bucket name, and never assume a
   key that exists in one environment exists in another.
 
-It is plain Google Cloud Storage, so **any language works** — use whatever GCS client your
-stack has and let it pick up Application Default Credentials.
+**Any language works**, with more to do: outside Python there is no helper, so the app uses the
+cloud's own client, and has to do so for the cloud it is deployed on. On Google, let the client
+pick up Application Default Credentials. On Azure (`SUBSTRAIT_STORAGE_PROVIDER=azure`), open the
+container `OBJECT_STORAGE_BUCKET` at `SUBSTRAIT_STORAGE_URL` with `SUBSTRAIT_STORAGE_KEY` as the
+shared access signature, and ask for links as `_azure_link()` in `storage.py` does.
 
 ## Declare it
 
@@ -52,9 +89,9 @@ that environment's name.
 
 ## Reading and writing
 
-The scaffold ships `backend/storage.py`, a small wrapper around the SDK — eight public
-functions: `safe_key`, `put_bytes`, `get_bytes`, `exists`, `delete`, `list_keys`,
-`download_url`, `upload_url`. It is inert until you import it, and it is the only file in
+The scaffold ships `backend/storage.py`, a small wrapper around the SDKs — ten public
+functions: `safe_key`, `put_bytes`, `get_bytes`, `exists`, `stat`, `delete`, `list_keys`,
+`download_url`, `upload_url`, `upload_headers`. It is inert until you import it, and it is the only file in
 your app that knows the storage provider.
 
 ```python
@@ -65,6 +102,7 @@ storage.put_bytes(key, pdf_bytes, content_type="application/pdf")
 
 data    = storage.get_bytes(key)      # bytes
 present = storage.exists(key)         # bool
+about   = storage.stat(key)           # {"size": 1234, "content_type": "application/pdf"} or None
 keys    = storage.list_keys(f"{tenant_id}/")
 storage.delete(key)                   # no-op if it's already gone
 ```
@@ -108,7 +146,7 @@ first time in production:
 | never exactly `.` or `..` | the segment check above |
 | never starts with `.well-known/acme-challenge/` | rejected as a reserved prefix |
 
-Rolling your own client, in Python or any other language:
+Rolling your own client on Google, in Python or any other language:
 
 ```python
 from google.cloud import storage as gcs
@@ -239,7 +277,8 @@ put  = storage.upload_url(key, expires_seconds=300,           # PUT,   5 minutes
                           max_bytes=8 * 1024 * 1024)
 ```
 
-**Nothing to set up, nothing to rotate.** The pod has a Google service account of its own,
+**Nothing to set up, nothing to rotate.** On Azure the platform makes the link when `storage.py`
+asks for one. On Google the pod has a service account of its own,
 and the signature is produced by asking Google's IAM API to sign *as* that account — so no
 private key is mounted, downloaded or stored anywhere, and there is no key material for you
 to configure, protect or rotate. It works on the first deploy and keeps working.
@@ -279,7 +318,7 @@ place to forget it.
 `download_url(key)` returns a URL anyone holding it can GET until it expires. The helper
 always signs it with `Content-Disposition: attachment`, so the browser saves the file
 instead of rendering it. That is not cosmetic: an uploaded `.html` or `.svg` rendered
-inline would execute **on `storage.googleapis.com`**, in the origin your other objects live
+inline would execute **on the storage's own address**, in the origin your other objects live
 in. If you sign URLs with your own client instead of the helper, set `response_disposition`
 the same way on **every** GET you sign.
 
@@ -290,8 +329,53 @@ see *Locally, signatures are not real*.
 ### Browser-direct uploads
 
 `upload_url(key, …)` returns a URL a browser can `PUT` bytes straight to, so a large upload
-never passes through your pod. Two constraints are baked into the signature, and the client
-must match both or GCS rejects the request:
+never passes through your pod. **Return `upload_headers()` with it, called with the same
+arguments, and let the page send exactly those.** They differ between clouds, so a page that
+writes them itself works on one only:
+
+```python
+@router.post("/uploads")
+def start_upload(tenant_id: str = Depends(tenant_of)) -> dict:
+    key = storage.safe_key(tenant_id, f"{uuid.uuid4()}.png")       # a NEW name every time
+    rules = {"content_type": "image/png", "max_bytes": 8 * 1024 * 1024}
+    return {"key": key, "url": storage.upload_url(key, **rules),
+            "headers": storage.upload_headers(**rules)}
+
+
+@router.post("/uploads/done")
+def finish_upload(body: Uploaded, tenant_id: str = Depends(tenant_of)) -> dict:
+    # `Uploaded` is your model with the one field `key`. It comes back from the browser, so
+    # check whose it is, then what really arrived, BEFORE the file is listed or used.
+    try:
+        key = storage.safe_key(body.key)     # first: "t1/../t2/x" starts with "t1/" too
+    except ValueError:
+        raise HTTPException(400, "bad object name") from None
+    if not key.startswith(f"{tenant_id}/"):
+        raise HTTPException(403, "not your file")
+    found = storage.stat(key)
+    if found is None:
+        raise HTTPException(404, "nothing was uploaded")
+    if found["size"] > 8 * 1024 * 1024 or found["content_type"] != "image/png":
+        storage.delete(key)
+        raise HTTPException(422, "not a PNG of at most 8 MB")
+    return {"key": key}                      # only now record it in your table
+```
+
+```js
+const { url, headers, key } = await (await fetch("/api/files/uploads", { method: "POST" })).json();
+const sent = await fetch(url, { method: "PUT", headers, body: file });
+if (!sent.ok) throw new Error("the upload was refused");      // fetch does not throw for a 403
+const done = await fetch("/api/files/uploads/done", {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key }),
+});
+if (!done.ok) throw new Error((await done.json()).detail);
+```
+
+The second route is not optional. On Azure the link holds the browser to neither a size nor a
+type, and the content type is only what the browser claims on either cloud.
+
+On Google two constraints are baked into the signature, and the client must match both or GCS
+rejects the request:
 
 - **The content type.** The client sends `Content-Type:` exactly as signed. The helper
   refuses anything outside `storage.UPLOAD_CONTENT_TYPES` — extend that frozenset
@@ -303,28 +387,17 @@ must match both or GCS rejects the request:
   capability handed to a stranger. Re-validate the stored size afterwards anyway; the cap
   bounds the damage, it does not tell you what arrived.
 
-```js
-await fetch(signedUrl, {
-  method: "PUT",
-  headers: {
-    "Content-Type": "image/png",                 // exactly what the server signed
-    "x-goog-content-length-range": "0,8388608",  // exactly what the server signed
-  },
-  body: file,
-});
-```
-
-The bucket's CORS is maintained by the platform and allows `GET`, `PUT` and `HEAD` from
-**your app's own origins only** — its preview host and any custom domains. Uploads from
-your own pages work with no configuration; a page on someone else's domain cannot read a
-leaked URL's response from JavaScript.
+Which pages may use a link from JavaScript is set by the platform. On Google it is **your app's
+own origins only**: its preview host and any custom domains. On Azure it is the installation's app
+addresses, and **not a custom domain**: an app on one uploads through its backend.
 
 ### How long they live
 
 The helper defaults to **900 seconds (15 minutes)** for downloads and **300 seconds
 (5 minutes)** for uploads — shorter for uploads because the client asks for the URL
-immediately before using it. The V4 format allows up to **7 days** and nothing in an app
-should come close to it.
+immediately before using it. Google's format allows up to
+**7 days** and Azure's links end after **24 hours** (an upload's after 1), and nothing in an app
+should come close to either.
 
 **A signed URL cannot be revoked.** Nothing you do afterwards takes one back — not deleting
 the user's session, not changing their role, not deleting their account. The only remedies
@@ -354,6 +427,9 @@ denial are only ever proven once deployed.
 
 ### When signing fails
 
+On Azure a link that cannot be made raises `storage.StorageUnavailable` with the platform's
+reason. The rest of this section is about Google.
+
 Signing raises rather than returning a broken URL, and a failure is almost always a `403`
 from the IAM signing API rather than anything wrong with your call. In the first minute
 after a *first* deploy that is propagation (below), and `storage.py` retries it for you like
@@ -381,7 +457,8 @@ bytes itself degrades instead of breaking.
 ## Local development
 
 `object-storage` is the one backing service that is a cloud bucket rather than a pod, so
-locally it stands in as **fake-gcs-server**, which speaks the real GCS API:
+locally it stands in as **fake-gcs-server**, which speaks the real GCS API. Use it whichever cloud
+the app is deployed on: `storage.py` is what differs between them, not your code.
 
 ```bash
 docker compose up -d gcs                              # fake-gcs-server on :4443
@@ -442,8 +519,10 @@ typo must never be a data-loss event.
 
 - **No size quota today.** Writes are never silently dropped or throttled — but nothing
   stops an app filling its bucket either, so cap upload sizes yourself: in your own
-  handlers (the example above does) and, for browser-direct uploads, in the signature
-  (`max_bytes`).
+  handlers (the example above does) and, for browser-direct uploads, both in the link
+  (`max_bytes`, which only Google holds the browser to) and with `stat()` afterwards.
+- **Errors differ between clouds.** Reading a file that is not there raises the cloud's own
+  exception. Ask `exists()` or `stat()` first, rather than catching one by its class.
 - **No public buckets, no public objects, no CDN.** Public-read is not available and
   `make_public()` fails by design. Files reach the browser either through your app or as a
   time-limited signed URL — there is no third way, and no permanently public link.
