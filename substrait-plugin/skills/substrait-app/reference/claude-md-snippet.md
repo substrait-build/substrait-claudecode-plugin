@@ -1,4 +1,4 @@
-<!-- BEGIN substrait-app contract (v9) — managed by Substrait (the plugin's link/deploy, or the MCP server's get_app); edits inside this block are overwritten on update. Delete the whole block to opt out. -->
+<!-- BEGIN substrait-app contract (v10) — managed by Substrait (the plugin's link/deploy, or the MCP server's get_app); edits inside this block are overwritten on update. Delete the whole block to opt out. -->
 ## Substrait deployment
 
 **Linked app:** __SUBSTRAIT_APP_LINK__
@@ -10,11 +10,12 @@ of Substrait's two doors this session has:
   `.substrait/config.json`). Deploy with **`/substrait:deploy`** (packages source-only,
   uploads, `--watch` follows the build to the live preview); re-link with
   `/substrait:link`; read a running app's logs with **`/substrait:logs`**. The
-  `substrait-app` skill has the full contract.
+  `substrait-app` skill fetches the full contract, and this organisation's own rules for its
+  apps: load it before changing the app.
 - **The Substrait MCP server** (tools such as `get_started`, `get_app`,
   `deploy_from_github`, `get_deploy`, `get_logs`). It stores nothing in this folder: pass
   the linked app's slug as `app`. Call `get_started` first; `get_contract` has the full
-  contract.
+  contract and the organisation's own rules (topic `organisation-rules`).
 
 When the DEPLOYED app misbehaves (500s, blank page, a change that didn't take), read its
 runtime logs — following a deploy stops at the green deploy and cannot see runtime faults.
@@ -46,8 +47,7 @@ The essentials of the contract:
   declared. The three pod services are ephemeral unless `persistent: true`;
   `object-storage` is a private file bucket per app PER ENVIRONMENT — durable, no options,
   no credential to configure, and removing the declaration never deletes the files. Reach it
-  only through `backend/storage.py` (it works on Google Cloud and Azure; not every
-  installation offers files). Read
+  only through `backend/storage.py` (not every installation offers files). Read
   `OBJECT_STORAGE_BUCKET` rather than hard-coding a name; a new environment's bucket
   starts empty.
 - Custom env vars/secrets: declare in `backend/.env.example` (`NAME=value`, trailing
@@ -58,7 +58,7 @@ The essentials of the contract:
   (no `node_modules/`, `.venv/`, `dist/`, build output).
 
 **Platform capabilities to build on:**
-- **User identity (Google SSO):** when the app owner enables SSO (portal Access tab),
+- **User identity (single sign-on):** when the app owner enables SSO (portal Access tab),
   every gated backend request carries unspoofable `X-Forwarded-Email` /
   `X-Forwarded-User` headers — identity with no OAuth flow in the app. Absent in local
   dev, on declared public paths, and when SSO is off (then they're client-spoofable —

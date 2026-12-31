@@ -7,8 +7,9 @@ You are initializing the current working directory as a **Substrait** project. T
 starting points, one destination: a folder that meets the upload/deploy contract,
 carries the project-memory contract block, and is linked to a Substrait app so
 `/substrait:deploy` ships it. Load the **`substrait-app` skill** before writing or
-changing any code — it is the contract's source of truth; this command only
-orchestrates.
+changing any code: it fetches the guide — the contract, the starter files and the
+organisation's own rules — from the installation into `.substrait/guide/`. That guide is
+the source of truth ("the guide" below); this command only orchestrates.
 
 1. **Detect the starting point.**
    - `bash "${CLAUDE_PLUGIN_ROOT}/scripts/substrait-link.sh" status` and
@@ -19,17 +20,24 @@ orchestrates.
    - Essentially empty folder (no app code — dotfiles, an empty git repo, a README
      don't count) → **Scaffold mode** (step 2).
    - Existing codebase → **Convert mode** (step 3).
+   - Before either: **settle which organisation the app is for, and fetch its guide**
+     (`bash "${CLAUDE_PLUGIN_ROOT}/scripts/substrait-guide.sh"`). Each organisation has its
+     own rules and each installation its own cloud, so nothing is asked, planned or written
+     before this. Not signed in → follow `/substrait:login` first. It stops with exit 4 and
+     lists choices → ask the person which one, wait, and run it again with
+     `--profile <name>`. Tell the person which organisation the app will be built for. The
+     folder keeps it: step 4 links the app there.
 
 2. **Scaffold mode — a new app from nothing.**
    - Ask what to build (unless already said): what the app does and who it's for
      (this becomes the `substrait.yaml` `description:` — write a real one, never the
-     placeholder), backend-only or full-stack, and the stack (default: the skill's
-     FastAPI + React scaffold from `reference/templates/`; any stack meeting the
-     contract is fine).
-   - Follow the skill's **Workflow** to scaffold: backend on port 8000 with
+     placeholder), backend-only or full-stack, and the stack (default: what the
+     organisation's rules name, else the guide's FastAPI + React scaffold from
+     `reference/templates/`; any stack meeting the contract is fine).
+   - Follow the guide's **Workflow** and the organisation's rules to scaffold: backend on port 8000 with
      `GET /health` and the API under `/api`, `cicd/` Dockerfile(s), Flyway
      migrations, `backend/.env.example` for custom config, no `k8s/`. Include the
-     skill's step 7 — the CLAUDE.md contract block (`AGENTS.md` in Cursor) with the
+     guide's step 7 — the CLAUDE.md contract block (`AGENTS.md` in Cursor) with the
      "not linked yet" placeholder; linking in step 4 fills in the real app.
    - Re-run `… substrait-deploy.sh check` and fix anything it flags.
 
@@ -53,12 +61,12 @@ orchestrates.
      and every migration's dialect — a migration project, not an init step. Say so
      plainly, size the work, and let the user decide; do not start rewriting the
      data layer on your own initiative. SQLite-for-local is the same conversation
-     (see the skill's *Running locally*: local dev needs MySQL/MariaDB).
+     (see the guide's *Running locally*: local dev needs MySQL/MariaDB).
    - Structure moves (e.g. relocating code under `backend/`) are allowed but keep
      them minimal — the contract cares about Dockerfiles, ports and paths, not
      folder aesthetics.
    - Re-run `… substrait-deploy.sh check` until clean, and suggest a local run
-     (skill → `reference/local-dev.md`) to prove the app still works before it
+     (guide → `reference/local-dev.md`) to prove the app still works before it
      ships.
 
 4. **Link the project to an app** (skippable — headless/CI, or "later"; the project

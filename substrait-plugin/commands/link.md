@@ -31,7 +31,10 @@ machine/project is already linked, skip straight to binding.
    user only wanted to check, you're done. If it says the folder is pinned to a profile
    that is **not on this machine**, the user either signs in to it (`/substrait:login`,
    `account --profile <that name> --portal-url <URL>`) or re-links under another — don't
-   deploy around it. If the machine has several profiles, the **active** one is what the
+   deploy around it. **A project with no app yet whose organisation was settled when it
+   was started** (the guide was fetched for it) is linked under that login, whichever is
+   active; to move it, `use-profile <NAME> --project`, then fetch the guide again.
+   In every other case, a project that already has an app included, if the machine has several profiles, the **active** one is what the
    steps below list apps from and bind under: confirm with the user that it is the
    installation and org they mean (`… substrait-link.sh profiles`; switch with
    `… substrait-link.sh use-profile <NAME>`).

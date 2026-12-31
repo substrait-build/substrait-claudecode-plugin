@@ -3,9 +3,9 @@
 Build apps to the Substrait upload/deploy contract and ship them without leaving the
 terminal. The plugin bundles:
 
-- the **`substrait-app`** skill — scaffolds a contract-compliant app (FastAPI `backend/`
-  on port 8000, `cicd/` Dockerfiles, optional React+Vite+Tailwind `frontend/`, Flyway
-  migrations); and
+- the **`substrait-app`** skill — scaffolds a contract-compliant app. It fetches the guide from
+  the installation you are signed in to (into `.substrait/guide/`, never committed), so it
+  covers that installation's cloud and your organisation's own rules; sign in first; and
 - twelve slash commands:
   - **`/substrait:init`** — initialize the current folder as a Substrait project: scaffold
     a new app in an empty folder, or audit and convert an existing codebase to the deploy

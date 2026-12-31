@@ -18,6 +18,10 @@
 #   use-profile NAME [--project]            make NAME the active profile (what apps/use/
 #                                           create and unpinned folders act under);
 #                                           --project also re-pins this folder to it
+#   for-project [NAME]                      settle which login this folder is for, before
+#                                           anything is built in it, and pin the folder to
+#                                           it. Exit 4 = the person has to say which: the
+#                                           choices are printed, nothing is written
 #   orgs                                    the orgs the active login belongs to
 #   whoami                                  verify the account link against the portal
 #                                           and print who it authenticates (and where)
@@ -76,11 +80,18 @@ _PORTAL_REQUIRED_MSG="a portal URL is required — pass --portal-url <your Subst
 # _write_config PORTAL TOKEN [SLUG] [HOST] — write .substrait/config.json (0600) and
 # make sure .substrait/ is gitignored. SLUG/HOST are cached for friendlier messages.
 _write_config() {
-  local portal="$1" token="$2" slug="${3:-}" host="${4:-}" mode env
+  local portal="$1" token="$2" slug="${3:-}" host="${4:-}" mode env profile
   # Preserve a recorded deploy-mode choice across rewrites (set-mode wrote it), and the
   # folder's environment pin (an "environment" key the user added by hand).
   mode="$(_json_get "$SUBSTRAIT_CONFIG_FILE" deploy_mode 2>/dev/null)" || mode=""
   env="$(_json_get "$SUBSTRAIT_CONFIG_FILE" environment 2>/dev/null)" || env=""
+  # …and the login a project was settled on before it had an app — on this installation. A
+  # folder that had an app says nothing about whose the new token's app is.
+  profile=""
+  if ! substrait_app_slug >/dev/null 2>&1 && ! _json_get "$SUBSTRAIT_CONFIG_FILE" token >/dev/null 2>&1 \
+     && profile="$(substrait_project_profile 2>/dev/null)"; then
+    _same_portal "$(_json_get "$(substrait_profile_file "$profile")" portal_url 2>/dev/null)" "$portal" || profile=""
+  fi
   mkdir -p .substrait
   umask 177
   # Build the JSON by hand (no python): these are values we control — a portal URL, an
@@ -88,6 +99,7 @@ _write_config() {
   { printf '{\n  "portal_url": "%s",\n  "token": "%s"' "${portal%/}" "$token"
     [ -n "$slug" ] && printf ',\n  "slug": "%s"' "$slug"
     [ -n "$host" ] && printf ',\n  "host": "%s"' "$host"
+    [ -n "$profile" ] && printf ',\n  "profile": "%s"' "$profile"
     [ -n "$mode" ] && printf ',\n  "deploy_mode": "%s"' "$mode"
     [ -n "$env" ] && printf ',\n  "environment": "%s"' "$env"
     printf '\n}\n'
@@ -144,6 +156,9 @@ _activate_profile() {
     "$(_json_get "$f" org 2>/dev/null || true)" "$(_json_get "$f" email 2>/dev/null || true)"
 }
 
+# _same_portal URL URL — are the two one installation's address?
+_same_portal() { [ -n "$1" ] && [ "$(_portal_host "$1")" = "$(_portal_host "$2")" ]; }
+
 # _portal_host URL — the host of a portal URL, the default profile name.
 _portal_host() { local h="${1#*://}"; h="${h%%/*}"; printf '%s' "${h%%:*}"; }
 
@@ -186,13 +201,21 @@ _need_account_token() {
 
 # _use_active_profile — make the bind-time commands (apps/use/create/repos) act under
 # the ACTIVE profile even in a folder pinned to another: binding is "this folder → this
-# app on the login I just chose", and the pin is what the bind WRITES. Exports
+# app on the login I just chose", and the pin is what the bind WRITES. The exception is a
+# folder with a pin and no app yet: its login was settled before the app was built
+# (for-project) and the app was built to that organisation's rules, so it is linked there
+# and nowhere else — `use-profile NAME --project` moves it on purpose. Exports
 # SUBSTRAIT_PROFILE (respecting one already set) so substrait_call resolves the same
 # login for the portal URL and the org header. Dies when there is no login at all.
 _use_active_profile() {
   [ -n "${SUBSTRAIT_PROFILE:-}" ] && return 0
   _adopt_legacy_global
   local name
+  if ! substrait_app_slug >/dev/null 2>&1 && name="$(substrait_project_profile 2>/dev/null)" && [ -n "$name" ]; then
+    substrait_account_file >/dev/null || { substrait_missing_profile_msg; exit 1; }
+    export SUBSTRAIT_PROFILE="$name"
+    return 0
+  fi
   if name="$(substrait_active_profile)" && [ -f "$(substrait_profile_file "$name")" ]; then
     export SUBSTRAIT_PROFILE="$name"
   fi
@@ -253,8 +276,28 @@ _write_project_ref() {
   fi
 }
 
-# _write_deploy_mode MODE — record the project's chosen deploy path (upload|connect)
-# in the project config, preserving every other key. `/substrait:deploy` honors it.
+# _not_home — stop in the home folder: .substrait/config.json there is the machine's own
+# account file, and a project's record would be written over the login.
+_not_home() {
+  if [ "$SUBSTRAIT_CONFIG_FILE" -ef "$SUBSTRAIT_GLOBAL_CONFIG" ] || [ "$PWD" -ef "$HOME" ]; then
+    die "the home folder is not a project. Run this in the project's own folder."
+  fi
+}
+
+# _write_pin NAME — record the login this folder is for, preserving every other key.
+_write_pin() {
+  local mode
+  _not_home
+  mode="$(_json_get "$SUBSTRAIT_CONFIG_FILE" deploy_mode 2>/dev/null)" || mode=""
+  (_write_deploy_mode "$mode" "$1")          # a subshell: it sets the umask
+  if ! grep -qx '.substrait/' .gitignore 2>/dev/null; then
+    { [ -s .gitignore ] && printf '\n'; printf '# Substrait CLI link state\n.substrait/\n'; } >> .gitignore
+  fi
+}
+
+# _write_deploy_mode MODE [PROFILE] — record the project's chosen deploy path
+# (upload|connect) in the project config, preserving every other key.
+# `/substrait:deploy` honors it. PROFILE replaces the pin.
 _write_deploy_mode() {
   local mode="$1" portal token slug host env profile
   env="$(_json_get "$SUBSTRAIT_CONFIG_FILE" environment 2>/dev/null)" || env=""
@@ -262,22 +305,21 @@ _write_deploy_mode() {
   token="$(_json_get "$SUBSTRAIT_CONFIG_FILE" token 2>/dev/null)" || token=""
   slug="$(_json_get "$SUBSTRAIT_CONFIG_FILE" slug 2>/dev/null)" || slug=""
   host="$(_json_get "$SUBSTRAIT_CONFIG_FILE" host 2>/dev/null)" || host=""
-  profile="$(_json_get "$SUBSTRAIT_CONFIG_FILE" profile 2>/dev/null)" || profile=""
+  profile="${2:-}"
+  [ -n "$profile" ] || profile="$(_json_get "$SUBSTRAIT_CONFIG_FILE" profile 2>/dev/null)" || profile=""
   # A pre-profile account-linked folder gets its pin backfilled (see _write_project_ref).
   if [ -z "$profile" ] && [ -z "$token" ] && [ -n "$slug" ]; then
     profile="$(substrait_legacy_profile 2>/dev/null)" || profile=""
   fi
   mkdir -p .substrait
   umask 177
-  { printf '{\n  "deploy_mode": "%s"' "$mode"
-    [ -n "$portal" ] && printf ',\n  "portal_url": "%s"' "$portal"
-    [ -n "$token" ] && printf ',\n  "token": "%s"' "$token"
-    [ -n "$slug" ] && printf ',\n  "slug": "%s"' "$slug"
-    [ -n "$host" ] && printf ',\n  "host": "%s"' "$host"
-    [ -n "$profile" ] && printf ',\n  "profile": "%s"' "$profile"
-    [ -n "$env" ] && printf ',\n  "environment": "%s"' "$env"
-    printf '\n}\n'
-  } > "$SUBSTRAIT_CONFIG_FILE"
+  local kv body=""
+  for kv in "deploy_mode=$mode" "portal_url=$portal" "token=$token" "slug=$slug" "host=$host" \
+            "profile=$profile" "environment=$env"; do
+    [ -n "${kv#*=}" ] && body="$body${body:+,
+}  \"${kv%%=*}\": \"${kv#*=}\""
+  done
+  printf '{\n%s\n}\n' "$body" > "$SUBSTRAIT_CONFIG_FILE"
   chmod 600 "$SUBSTRAIT_CONFIG_FILE"
 }
 
@@ -647,7 +689,8 @@ cmd_use_profile() {
       # mode and environment pin, and prove the slug resolves there.
       SUBSTRAIT_PROFILE="$name" _bind_project "$slug" "$(_json_get "$f" token)" "" keep
     else
-      echo "This project is not bound to an app — run /substrait:link to pick one under '$name'."
+      _write_pin "$name"
+      echo "This project is now for '$name'${org:+ (org '$org')}, and is not bound to an app yet — run /substrait:link to pick one. If anything was built here for another organisation, fetch the guide again first: its rules and cloud may differ."
     fi
   else
     local pinned
@@ -655,6 +698,141 @@ cmd_use_profile() {
       echo "This project stays pinned to '$pinned' — its deploys are unaffected. Re-run with --project to move it to '$name'."
     fi
   fi
+}
+
+# cmd_for_project [NAME] — settle which login (one installation as one organisation) this
+# folder is for. Building starts from that organisation's guide, so it comes first, and it
+# is never guessed: with nothing recorded, one saved login AND one membership is the only
+# case with a single answer. Otherwise the choices are printed for the person and the
+# command stops with 4. What was settled is written as the folder's pin.
+cmd_for_project() {
+  local want="${1:-}" chosen="" solo="" pinned slug org rows others f token rc now noted home
+  [ $# -le 1 ] || die "one profile name only"
+  _not_home
+  _adopt_legacy_global
+  export SUBSTRAIT_REQUIRE_ACCOUNT=1           # a person's question, whatever app token is here
+  noted="$(_noted_org)"
+  pinned="$(substrait_project_profile 2>/dev/null)" || pinned=""
+  slug="$(substrait_app_slug 2>/dev/null)" || slug=""
+  if [ -n "$want" ]; then
+    f="$(substrait_profile_file "$want")" && [ -f "$f" ] \
+      || die "no profile named '$want' — run 'profiles' for the list."
+    # The person's answer, over whatever this shell's environment says.
+    unset SUBSTRAIT_PROFILE SUBSTRAIT_TOKEN SUBSTRAIT_ORG SUBSTRAIT_PORTAL_URL
+    # A linked project is moved only by the command that checks the app is there.
+    if [ -n "$slug" ] && ! _json_get "$SUBSTRAIT_CONFIG_FILE" token >/dev/null 2>&1; then
+      now="${pinned:-$(substrait_account_profile 2>/dev/null)}"
+      [ "$now" = "$want" ] || die "this project is linked to '$slug' under the login '${now:-?}'. To move it to '$want', if the app is there: substrait-link.sh use-profile $want --project"
+    fi
+    export SUBSTRAIT_PROFILE="$want"; chosen=1
+  elif [ -n "${SUBSTRAIT_PROFILE:-}${SUBSTRAIT_ORG:-}${pinned}" ]; then chosen=1
+  elif [ -n "$slug" ] && ! _json_get "$SUBSTRAIT_CONFIG_FILE" token >/dev/null 2>&1 \
+       && substrait_legacy_profile >/dev/null; then chosen=1   # linked before pins were written
+  fi
+  substrait_account_file >/dev/null || { substrait_missing_profile_msg; return 2; }
+
+  if [ -z "$chosen" ] && [ -z "${SUBSTRAIT_TOKEN:-}" ] && [ "$(_profile_names | wc -l)" -gt 1 ]; then
+    { echo "Which organisation is this project for? Several logins are saved, and none is recorded for this folder."
+      echo "ASK the person; do not pick one, and do not build before they answer. The logins (name, installation, org):"
+      cmd_profiles 2>/dev/null | awk -F'\t' '{ printf "  %s\t%s\t%s\n", $1, $2, $3 }'
+      [ -z "$noted" ] || echo "The project's own notes say: $noted. Tell the person."
+      echo "Then run substrait-guide.sh --profile <name>. An organisation that is not listed: /substrait:login --org <slug> first."
+    } >&2
+    return 4
+  fi
+  # One saved login, and nobody active (the active one was logged out): it is the one.
+  if [ -z "$chosen" ] && [ -z "${SUBSTRAIT_TOKEN:-}" ] && [ ! -f "$SUBSTRAIT_GLOBAL_CONFIG" ]; then
+    solo="$(_profile_names)"
+    [ -z "$solo" ] || export SUBSTRAIT_PROFILE="$solo"
+  fi
+  token="$(_account_token)" || {
+    echo "Not signed in to Substrait — run /substrait:login first, as the organisation this app is for." >&2
+    return 2; }
+  # A project with an app's own deploy token ships to that token's installation.
+  home="$(_json_get "$SUBSTRAIT_CONFIG_FILE" portal_url 2>/dev/null)" || home=""
+  if [ -n "$home" ] && ! _same_portal "$home" "$(substrait_portal_url)"; then
+    echo "This project deploys to $home, and the login${want:+ '$want'} is for $(substrait_portal_url). Its guide must be that installation's: sign in there (/substrait:login --portal-url $home), then run substrait-guide.sh --profile <the name it saved>. If they are one installation whose address changed, run /substrait:ping first." >&2
+    return 2
+  fi
+
+  org="$(substrait_org 2>/dev/null)" || org=""
+  if [ -z "$chosen" ] || [ -z "$org" ]; then
+    SUBSTRAIT_TOKEN="$token" substrait_call GET /api/auth/me; rc=$?
+    [ "$rc" -eq 0 ] || { echo "Error: the installation could not be reached ($(substrait_portal_url)), so it is not known which organisation this project is for." >&2; return 1; }
+    case "${SUBSTRAIT_STATUS:-}" in
+      200) ;;
+      401) die "the login is no longer accepted — run /substrait:login." ;;
+      403) die "the login${org:+ for '$org'} was refused: you may have left that organisation — run /substrait:login." ;;
+      *)   die "could not read your account (HTTP ${SUBSTRAIT_STATUS:-?})" ;;
+    esac
+    rows="$(printf '%s' "$SUBSTRAIT_BODY" | _me_memberships)"
+    others="$(printf '%s\n' "$rows" | awk -F'\t' -v o="$org" '$1 != "" && $1 != o')"
+    if [ -n "$others" ] && { [ -n "$org" ] || [ "$(printf '%s\n' "$others" | wc -l)" -gt 1 ]; }; then
+      { echo "Which organisation is this project for? The person is in several, and none is recorded for this folder."
+        echo "ASK the person; do not pick one, and do not build before they answer. Their organisations (slug, name):"
+        printf '%s\n' "$rows" | sed 's/^/  /'
+        [ -z "$noted" ] || echo "The project's own notes say: $noted. Tell the person."
+        if [ -n "${SUBSTRAIT_TOKEN:-}" ]; then
+          echo "The login comes from \$SUBSTRAIT_TOKEN: run it again with SUBSTRAIT_ORG=<slug> set, or with --profile <name> for a saved login."
+          return 4
+        fi
+        if f="$(substrait_account_profile 2>/dev/null)" && [ -n "$f" ] && [ -n "$org" ]; then
+          echo "For '$org' (the saved login): substrait-guide.sh --profile $f"
+        fi
+        echo "For any other: /substrait:login --org <slug> first, then substrait-guide.sh --profile <the name it saved>."
+      } >&2
+      return 4
+    fi
+    # One organisation, and a login saved before logins recorded theirs: record it.
+    if [ -z "$org" ] && [ -n "$others" ]; then
+      org="$(printf '%s' "$others" | cut -f1)"
+      if [ -z "${SUBSTRAIT_TOKEN:-}" ] && f="$(substrait_account_profile 2>/dev/null)" && [ -n "$f" ]; then
+      _write_profile "$f" "$(substrait_portal_url)" "$token" "$org" \
+        "$(printf '%s' "$SUBSTRAIT_BODY" | _json_field email)"
+      [ "$(substrait_active_profile 2>/dev/null)" != "$f" ] || _activate_profile "$f"
+      fi
+    fi
+  fi
+
+  # What the project says of itself (an MCP session or a colleague wrote it): with nothing
+  # else recorded, a login that disagrees is not the answer.
+  if [ -n "$noted" ] && ! _is_noted "$noted" "$org" "$(substrait_portal_url)"; then
+    if [ -z "$chosen" ]; then
+      { echo "Which organisation is this project for? Its own notes say: $noted. The login here is for '$org' on $(substrait_portal_url)."
+        echo "ASK the person; do not pick one, and do not build before they answer."
+        f="$(substrait_account_profile 2>/dev/null)" || f=""
+        [ -z "$f" ] || echo "For '$org': substrait-guide.sh --profile $f, and correct the line in the notes."
+        echo "For the one in the notes: /substrait:login --org <slug> --portal-url <its address> first, then substrait-guide.sh --profile <the name it saved>."
+      } >&2
+      return 4
+    fi
+    echo "note: the project's own notes say another organisation: $noted. Tell the person, and correct the line if they agree." >&2
+  fi
+
+  # A login given by the environment for this one command (CI) is not the folder's.
+  if [ -n "$want$solo" ] || [ -z "${SUBSTRAIT_PROFILE:-}${SUBSTRAIT_ORG:-}${SUBSTRAIT_TOKEN:-}" ]; then
+    f="$(substrait_account_profile 2>/dev/null)" || f=""
+    [ -z "$f" ] || [ "$f" = "$pinned" ] || _write_pin "$f"
+  fi
+  echo "This project is for the organisation ${org:+'$org' }on $(substrait_portal_url)."
+  [ -z "$org" ] || [ -n "$noted" ] \
+    || echo "For the project's CLAUDE.md / AGENTS.md: Substrait organisation: $org on $(_portal_host "$(substrait_portal_url)")"
+}
+
+# _noted_org — `SLUG on HOST` (or `SLUG`) from the line the project's CLAUDE.md or AGENTS.md
+# may carry, `Substrait organisation: …`; the MCP server's get_started has it written.
+_noted_org() {
+  cat CLAUDE.md AGENTS.md 2>/dev/null \
+    | sed -n 's/^[^A-Za-z]*Substrait organisation:[^A-Za-z0-9]*\([A-Za-z0-9][A-Za-z0-9 ./:_-]*\).*/\1/p' \
+    | head -1 | sed 's/[[:space:].]*$//'
+}
+
+# _is_noted NOTED ORG PORTAL — does the project's line name this organisation, here?
+_is_noted() {
+  local slug="${1%% *}" host=""
+  case "$1" in *" on "*) host="${1##* on }" ;; esac
+  [ "$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]')" = "$2" ] || return 1
+  [ -z "$host" ] || [ "$(_portal_host "$host")" = "$(_portal_host "$3")" ]
 }
 
 cmd_orgs() {
@@ -1231,7 +1409,8 @@ cmd_status() {
   if ! substrait_account_file >/dev/null; then
     local want="${SUBSTRAIT_PROFILE:-$pinned}"
     echo "This project is pinned to the profile '$want', which is not on this machine —" \
-         "sign in to it (/substrait:login) or re-link the project under another profile."
+         "sign in to it (/substrait:login), or move the project to another:" \
+         "'use-profile NAME --project'."
     local n; n="$(_profile_names | tr '\n' ' ')"
     [ -n "$n" ] && echo "Saved profiles: $n"
     return 0
@@ -1341,6 +1520,7 @@ case "${1:-status}" in
   logout)       shift; cmd_logout "$@" ;;
   profiles)     shift; cmd_profiles "$@" ;;
   use-profile)  shift; cmd_use_profile "$@" ;;
+  for-project)  shift; cmd_for_project "$@" ;;
   orgs)         shift; cmd_orgs "$@" ;;
   apps)         shift; cmd_apps "$@" ;;
   use)          shift; cmd_use "$@" ;;
@@ -1351,5 +1531,5 @@ case "${1:-status}" in
   login)  shift; cmd_login "$@" ;;
   save)   shift; cmd_save "$@" ;;
   status) shift || true; cmd_status ;;
-  *) die "unknown command: ${1}. Use account|save-account|whoami|ping|logout|profiles|use-profile|orgs|apps|use|create|modes|repos|set-mode|login|save|status." ;;
+  *) die "unknown command: ${1}. Use account|save-account|whoami|ping|logout|profiles|use-profile|for-project|orgs|apps|use|create|modes|repos|set-mode|login|save|status." ;;
 esac

@@ -153,7 +153,11 @@ substrait_profile_file() {
 
 # substrait_project_profile — the profile this folder was linked under (recorded by
 # `substrait-link.sh use|create`). Exit 1 when the folder carries no pin.
-substrait_project_profile() { _json_get "$SUBSTRAIT_CONFIG_FILE" profile; }
+# In the home folder that path is the machine's own account file, which pins nothing.
+substrait_project_profile() {
+  [ "$SUBSTRAIT_CONFIG_FILE" -ef "$SUBSTRAIT_GLOBAL_CONFIG" ] && return 1
+  _json_get "$SUBSTRAIT_CONFIG_FILE" profile
+}
 
 # substrait_active_profile — the name of the ACTIVE profile (~/.substrait/config.json's
 # "profile" key). Exit 1 when there is no active config, or it predates profiles (a plain
@@ -211,7 +215,15 @@ substrait_account_profile() {
 substrait_missing_profile_msg() {
   local p
   if [ -n "${SUBSTRAIT_PROFILE:-}" ]; then p="$SUBSTRAIT_PROFILE"
-  else p="$(substrait_project_profile 2>/dev/null)"; fi
+  else
+    p="$(substrait_project_profile 2>/dev/null)"
+    # A project settled on a login and not linked yet: linking follows the pin, so
+    # "re-link it" would fail the same way. Moving the pin is what works.
+    if ! substrait_app_slug >/dev/null 2>&1; then
+      echo "This project was started under the Substrait login '$p', which is not on this machine. Sign in to it again (/substrait:login, substrait-link.sh account --profile '$p' --portal-url <URL>), or move the project to a saved login: substrait-link.sh use-profile <NAME> --project, then fetch the guide again. Saved profiles: substrait-link.sh profiles." >&2
+      return 0
+    fi
+  fi
   echo "The Substrait profile '$p' is not on this machine — sign in to it with /substrait:login (substrait-link.sh account --profile '$p' --portal-url <URL>), or re-run /substrait:link to bind this project under another profile. Saved profiles: substrait-link.sh profiles." >&2
 }
 
@@ -233,6 +245,21 @@ substrait_org() {
     v="$(_json_get "$f" org)" || return 1
   fi
   printf '%s' "$v" | tr '[:upper:]' '[:lower:]'
+}
+
+# substrait_guide_owner — "PORTAL ORG" of the account login in use: whose guide
+# (substrait-guide.sh) a fetch would bring. Returns 1 when the login does not say which
+# organisation it acts in: such a guide cannot be told from another organisation's.
+substrait_guide_owner() {
+  local org
+  org="$(substrait_org 2>/dev/null)" && [ -n "$org" ] || return 1
+  printf '%s %s' "$(SUBSTRAIT_REQUIRE_ACCOUNT=1; substrait_portal_url 2>/dev/null)" "$org"
+}
+
+# substrait_guide_is_ours — is the guide in this folder known to be this login's?
+substrait_guide_is_ours() {
+  local owner; owner="$(substrait_guide_owner)" || return 1
+  [ "$(cat .substrait/guide/.from 2>/dev/null)" = "$owner" ]
 }
 
 # Resolve the portal URL from (in order) the env override, the config the credential in

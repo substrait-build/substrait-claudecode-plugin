@@ -187,19 +187,26 @@ compliance_preflight() {
 
 # ── scaffold_version stamp ────────────────────────────────────────────────────────
 # Record which skill/plugin version built this app: stamp `scaffold_version:` into
-# substrait.yaml from the installed SKILL.md (self-located — same layout in the Cursor
-# plugin), where the platform records it at deploy. The key is optional server-side,
+# substrait.yaml from the guide this folder last fetched (substrait-guide.sh) as the login
+# in use, else the installed SKILL.md (self-located — same layout in the Cursor plugin),
+# where the platform records it at deploy. Never moved back: a guide is one machine's copy
+# and may be older than the one a colleague deployed with. The key is optional server-side,
 # so anything unreadable here just skips (never blocks a deploy). For connected apps
 # the stamp lands BEFORE the clean-tree gate on purpose: a changed manifest must be
 # committed + pushed to ship, and that gate's message already says exactly that.
 stamp_scaffold_version() {
   [ -f substrait.yaml ] || return 0   # the preflight owns the missing-manifest error
   local skill_md="$DIR/../skills/substrait-app/SKILL.md" ver cur
+  [ -f .substrait/guide/SKILL.md ] && substrait_guide_is_ours && skill_md=.substrait/guide/SKILL.md
   [ -f "$skill_md" ] || return 0
   ver="$(sed -n 's/^version:[[:space:]]*//p' "$skill_md" | head -1 | tr -d '[:space:]')"
   [ -n "$ver" ] || return 0
   cur="$(sed -n 's/^[[:space:]]*scaffold_version[[:space:]]*:[[:space:]]*//p' substrait.yaml | head -1 | tr -d "[:space:]\"'")"
   [ "$cur" = "$ver" ] && return 0
+  # Versions are dates (2026.12.30.090526), so the later one sorts last.
+  case "$cur" in
+    20[0-9][0-9].*) [ "$(printf '%s\n%s\n' "$cur" "$ver" | LC_ALL=C sort | tail -1)" = "$cur" ] && return 0 ;;
+  esac
   if [ -n "$cur" ]; then
     # -i.bak + rm: the one in-place form both BSD and GNU sed accept.
     sed -i.bak "s/^\([[:space:]]*scaffold_version[[:space:]]*:\).*/\1 $ver/" substrait.yaml \

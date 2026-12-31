@@ -43,7 +43,9 @@ Never print a token. The script never shows one either; relay its lines as they 
    It re-verifies that the folder's app exists under the new login and keeps the folder's
    deploy mode and environment pin; if the app is not there it says so and the folder's
    previous binding is left exactly as it was — relay that, don't retry. If the folder is
-   not linked at all, mention that `/substrait:link` now binds it under the new profile.
+   not linked at all, the same command only
+   records which login it is for: `/substrait:link` then binds it there, and anything already
+   built in it needs the guide fetched again, since the rules and the cloud may differ.
 
 5. **Confirm** with `bash "${CLAUDE_PLUGIN_ROOT}/scripts/substrait-link.sh" whoami` and
    report who the machine is now authenticated as, on which portal, in which org.
